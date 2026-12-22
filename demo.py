@@ -1,5 +1,5 @@
 """
-Prints the Excel replica and the N-step studies, and saves the charts to charts/.
+Prints the Excel replica, the N-step studies and the vol-surface comparison, and saves the charts to charts/.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import matplotlib
 
 matplotlib.use("Agg")  # draw straight to file, no window
 import matplotlib.pyplot as plt
+import numpy as np
 
 from convertible import (
     ConvertibleInputs,
@@ -24,11 +25,16 @@ from convertible import (
     gap_breakdown,
     price_convertible,
 )
+from vol_surface import VolSurface
 
 CHART_DIR = Path(__file__).parent / "charts"
 STEP_COUNTS = (5, 10, 25, 50, 100, 250, 500, 1000)
 DIVIDEND_YIELDS = (0.0, 0.0046, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06)
 LARGE_N = 1000
+
+# To use a real surface, change both lines: the label is printed on the chart
+SURFACE_FILE = Path(__file__).parent / "data" / "sample_vol_surface.csv"
+SURFACE_LABEL = "illustrative surface, not market data"
 
 BLUE, ORANGE = "#257de0", "#f47230"
 INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
@@ -83,6 +89,36 @@ def plot_dividend_premium(yields, premiums) -> None:
     save(fig, "early_exercise_premium.png")
 
 
+def plot_surface_comparison(flat: ConvertibleInputs, skewed: ConvertibleInputs) -> None:
+    """Left: where the two vols sit on the skew. Right: what each one does to the price."""
+    surface = skewed.vol_surface
+    points = [(1.0, flat, BLUE, "o", "Flat ATM vol"), (skewed.effective_strike / flat.spot, skewed, ORANGE, "s", "Surface vol")]
+    fig, (left, right) = plt.subplots(1, 2, figsize=(10, 4.6))
+
+    m = np.linspace(surface.moneyness[0], surface.moneyness[-1], 200)
+    left.plot(100 * m, [100 * surface.vol(k * flat.spot, flat.maturity) for k in m], color=MUTED, linewidth=2)
+    for moneyness, inp, color, marker, label in points:
+        left.plot(100 * moneyness, 100 * inp.vol, color=color, marker=marker, markersize=9, linestyle="none", label=label)
+        left.annotate(f"K = {moneyness * flat.spot:,.0f}: {inp.vol:.1%}", (100 * moneyness, 100 * inp.vol),
+                      xytext=(9, 7), textcoords="offset points", color=INK, fontsize=9)
+    style_axes(left, f"{flat.maturity}-year implied vol by strike", "Strike / spot (%)", "Implied vol (%)")
+    left.legend(frameon=False, loc="upper right", labelcolor=INK, fontsize=9)
+
+    vols = np.linspace(0.30, 0.45, 16)
+    right.plot(100 * vols, [price_convertible(replace(flat, sigma=v)).price for v in vols], color=MUTED, linewidth=2)
+    for _, inp, color, marker, _ in points:
+        price = price_convertible(inp).price
+        right.plot(100 * inp.vol, price, color=color, marker=marker, markersize=9)
+        right.annotate(f"{price:,.0f}", (100 * inp.vol, price), xytext=(8, -14), textcoords="offset points",
+                       color=INK, fontsize=9)
+    style_axes(right, "Convertible value by vol", "Vol used in the tree (%)", "Value per bond ($)")
+    fig.text(0.5, 0.005, f"Source: {SURFACE_LABEL}", ha="center", color=MUTED, fontsize=9)
+    CHART_DIR.mkdir(exist_ok=True)
+    fig.tight_layout(rect=(0, 0.04, 1, 1), w_pad=3)
+    fig.savefig(CHART_DIR / "vol_surface.png", dpi=160, facecolor="white")
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     inp = ConvertibleInputs()
     fine = replace(inp, steps=LARGE_N)
@@ -125,6 +161,15 @@ if __name__ == "__main__":
     for q, prem, clean in zip(DIVIDEND_YIELDS, premiums, no_default):
         print(f"   {q:>10.2%}{prem:>12.2f}{clean:>12.2f}")
 
+    skewed = replace(fine, vol_surface=VolSurface.from_csv(SURFACE_FILE, spot=inp.spot))
+    print(f"\n5. Flat ATM vol against surface vol at N = {LARGE_N} ({SURFACE_LABEL})")
+    print(f"   Effective strike {skewed.effective_strike:.0f} = {skewed.effective_strike / inp.spot:.1%} of spot")
+    print(f"   {'':<16}{'Vol':>9}{'Convertible':>13}{'Option':>10}")
+    for label, case in (("Flat ATM vol", fine), ("Surface vol", skewed)):
+        value = price_convertible(case).price
+        print(f"   {label:<16}{case.vol:>9.2%}{value:>13.2f}{value - bond_floor(case):>10.2f}")
+
+    plot_surface_comparison(fine, skewed)
     plot_convergence(rows, european, adjusted)
     plot_dividend_premium(DIVIDEND_YIELDS, premiums)
     print(f"\nCharts saved to {CHART_DIR.name}/")

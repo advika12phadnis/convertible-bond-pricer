@@ -1,6 +1,7 @@
 """Tests: Phase 1 must match the Excel model to 1e-6; Phase 2 checks the N-step engine."""
 
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,8 +17,10 @@ from convertible import (
     gap_breakdown,
     price_convertible,
 )
+from vol_surface import VolSurface
 
 TOL = 1e-6
+SAMPLE_SURFACE = Path(__file__).parent / "data" / "sample_vol_surface.csv"
 
 
 @pytest.fixture
@@ -144,3 +147,80 @@ def test_early_exercise_premium_rises_with_dividend(inp):
     ]
     assert premiums[0] >= 0
     assert all(b > a for a, b in zip(premiums, premiums[1:]))
+
+
+# --- 3a: volatility surface ------------------------------------------------ #
+@pytest.fixture
+def surface(inp):
+    return VolSurface.from_csv(SAMPLE_SURFACE, spot=inp.spot)
+
+
+@pytest.mark.parametrize("steps", [5, 100])
+def test_flat_surface_reproduces_flat_vol(inp, steps):
+    flat = VolSurface(inp.spot, [1, 3, 10], [0.6, 1.0, 1.4], np.full((3, 3), inp.sigma))
+    base = replace(inp, steps=steps)
+    assert price_convertible(replace(base, vol_surface=flat)).price == pytest.approx(
+        price_convertible(base).price, abs=1e-9
+    )
+
+
+def test_interpolation_hits_grid_points(surface):
+    for i, T in enumerate(surface.expiries):
+        for j, m in enumerate(surface.moneyness):
+            assert surface.vol(m * surface.spot, T) == pytest.approx(surface.vols[i, j], abs=1e-12)
+
+
+def test_between_strikes_is_linear_in_vol(surface):
+    """5y row: halfway between 39.0% at 0.70 and 37.4% at 0.80."""
+    assert surface.vol(0.75 * surface.spot, 5) == pytest.approx(0.382, abs=1e-12)
+
+
+def test_between_expiries_is_linear_in_total_variance(surface):
+    K = surface.spot
+    w3, w4, w5 = (surface.vol(K, T) ** 2 * T for T in (3, 4, 5))
+    assert w3 < w4 < w5
+    assert w4 == pytest.approx((w3 + w5) / 2, abs=1e-12)
+
+
+def test_extrapolation_is_flat(surface):
+    s = surface.spot
+    assert surface.vol(0.3 * s, 5) == pytest.approx(surface.vol(0.6 * s, 5))
+    assert surface.vol(2.0 * s, 5) == pytest.approx(surface.vol(1.3 * s, 5))
+    assert surface.vol(s, 0.01) == pytest.approx(surface.vol(s, 0.25))
+    assert surface.vol(s, 30) == pytest.approx(surface.vol(s, 5))
+
+
+def test_csv_accepts_percent_or_decimals(tmp_path):
+    path = tmp_path / "s.csv"
+    path.write_text("# note\nexpiry,0.8,1.0\n1,40,35\n2,38,34\n")
+    percent = VolSurface.from_csv(path, spot=100)
+    path.write_text("expiry,0.8,1.0\n1,0.40,0.35\n2,0.38,0.34\n")
+    np.testing.assert_allclose(percent.vols, VolSurface.from_csv(path, spot=100).vols)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "expiry,0.8,1.0\n1,40,0.35\n",  # mixed units
+        "expiry,0.8,1.0\n1,40,\n",      # missing vol
+        "expiry,80,100\n1,40,35\n",     # moneyness in percent
+        "expiry,1.0,0.8\n1,35,40\n",    # strikes out of order
+    ],
+)
+def test_bad_csv_rejected(tmp_path, text):
+    path = tmp_path / "bad.csv"
+    path.write_text(text)
+    with pytest.raises(ValueError):
+        VolSurface.from_csv(path, spot=100)
+
+
+def test_sample_surface_is_labelled_illustrative():
+    assert SAMPLE_SURFACE.read_text().startswith("# ILLUSTRATIVE - not market data")
+
+
+def test_skew_raises_the_price(inp, surface):
+    """The effective strike is below spot, where a skewed surface has a higher vol."""
+    skewed = replace(inp, steps=500, vol_surface=surface)
+    assert skewed.effective_strike == pytest.approx(208)
+    assert skewed.vol > inp.sigma
+    assert price_convertible(skewed).price > price_convertible(replace(inp, steps=500)).price

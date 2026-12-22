@@ -8,3 +8,7 @@ __pycache__/
 excel/
 *.xlsx
 *.xlsm
+
+# Bloomberg exports are licensed data -- only the made-up sample is committed
+data/*.csv
+!data/sample_vol_surface.csv

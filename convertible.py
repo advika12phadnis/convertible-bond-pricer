@@ -21,6 +21,11 @@ Bond pricing (backward induction), with DF = exp(-r_c * dt) and coupon C:
                 C is added only on annual coupon dates, whatever the step size
   - Today:      V = cont                          (no coupon, no conversion check)
 
+Volatility:
+  - Default: one flat vol (sigma) for the whole tree
+  - With a vol_surface: the implied vol at the conversion option's own strike and
+    expiry, surface.vol(K, T). It is still one vol for the whole tree.
+
 Cross-checks, if conversion is only allowed at maturity (strike K = (face + C) / ratio):
   - Excel version:     bond floor + ratio * BS call
   - Default-adjusted:  bond floor + ratio * exp(-lambda * T) * BS call
@@ -36,6 +41,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from black_scholes import bs_call
+from vol_surface import VolSurface
 
 
 # --------------------------------------------------------------------------- #
@@ -64,6 +70,9 @@ class ConvertibleInputs:
     # Assumptions
     recovery: float = 0.40            # market convention, not observed
     steps: int = 5                    # tree steps; a multiple of maturity
+
+    # Extensions (off by default, which gives the Excel model)
+    vol_surface: VolSurface | None = None  # if set, replaces the flat sigma
 
     @property
     def coupon(self) -> float:
@@ -104,6 +113,20 @@ class ConvertibleInputs:
         return math.exp(-self.r_c * self.dt)
 
     @property
+    def effective_strike(self) -> float:
+        """Share price at which converting at maturity beats redemption."""
+        if self.conversion_ratio <= 0:
+            raise ValueError("there is no conversion strike when the conversion ratio is 0")
+        return (self.face + self.coupon) / self.conversion_ratio
+
+    @property
+    def vol(self) -> float:
+        """Vol the model uses: flat sigma, or the surface vol at the effective strike."""
+        if self.vol_surface is None or self.conversion_ratio == 0:
+            return self.sigma
+        return self.vol_surface.vol(self.effective_strike, self.maturity)
+
+    @property
     def parity(self) -> float:
         """Conversion value today."""
         return self.conversion_ratio * self.spot
@@ -122,7 +145,7 @@ class StockTree:
 
 def build_stock_tree(inp: ConvertibleInputs) -> StockTree:
     """Cox-Ross-Rubinstein stock tree."""
-    u = math.exp(inp.sigma * math.sqrt(inp.dt))
+    u = math.exp(inp.vol * math.sqrt(inp.dt))
     d = 1.0 / u
     p = (math.exp((inp.r_c - inp.q_c) * inp.dt) - d) / (u - d)
     if not 0.0 < p < 1.0:
@@ -206,8 +229,7 @@ def bond_floor(inp: ConvertibleInputs) -> float:
 
 def bs_option_per_share(inp: ConvertibleInputs) -> float:
     """Black-Scholes call on one share, struck at the effective conversion strike."""
-    strike = (inp.face + inp.coupon) / inp.conversion_ratio
-    return bs_call(inp.spot, strike, inp.maturity, inp.r_c, inp.q_c, inp.sigma)
+    return bs_call(inp.spot, inp.effective_strike, inp.maturity, inp.r_c, inp.q_c, inp.vol)
 
 
 def european_convertible(inp: ConvertibleInputs) -> float:

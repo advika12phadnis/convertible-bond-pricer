@@ -2,7 +2,7 @@
 
 A convertible bond pays coupons and principal like an ordinary bond, but the holder can swap it for a fixed number of the issuer's shares. It is worth at least as much as the straight bond, and the extra value is the conversion option.
 
-This repo turns a 5-step Excel model of an NVIDIA convertible into tested Python, then extends it. Work in progress: the N-step engine is done; a volatility surface, issuer call, stock-dependent default and dilution come next.
+This repo turns a 5-step Excel model of an NVIDIA convertible into tested Python, then extends it. Work in progress: the N-step engine and the volatility surface are done; an issuer call, stock-dependent default and dilution come next.
 
 ## Model
 
@@ -77,6 +77,22 @@ American minus European value at N = 1,000. Only the 0.46% yield is market data;
 
 A higher dividend makes early conversion more valuable, because a bondholder does not receive the dividends. Default risk is a second reason to convert early: it accounts for the whole premium at a 0% yield.
 
+### Volatility surface instead of one ATM vol
+
+**The surface used here is illustrative, not market data.** It is a made-up equity skew in `data/sample_vol_surface.csv`. Its 5-year ATM vol is set equal to the flat vol input, so the comparison shows the effect of skew alone.
+
+![Flat vol against surface vol](charts/vol_surface.png)
+
+| N = 1,000 | Vol | Convertible | Conversion option |
+|---|---|---|---|
+| Flat ATM vol | 35.36% | 1,688.01 | 744.32 |
+| Surface vol at K = 208 (illustrative) | 39.13% | 1,713.92 | 770.23 |
+| Difference | +3.78 pts | +25.91 | +25.91 |
+
+Converting at maturity means giving up $1,040 for 5 shares, so the option's strike is 1,040 / 5 = $208, or 69% of the share price. The ATM vol belongs to a $300 strike, which is a different option. Equity markets usually price low strikes at a higher vol, because investors pay up for protection against falls and because falling shares tend to become more volatile. Using the vol at the option's own strike therefore usually raises the convertible's value.
+
+`VolSurface` interpolates linearly in vol across strikes and linearly in total variance (σ²T) across expiries, and is flat outside the grid. To use a real surface, export it in the same CSV format and change `SURFACE_FILE` and `SURFACE_LABEL` in `demo.py`. Include a column at or below 69% moneyness, or the vol at K = 208 will be the edge of the grid. Real exports in `data/` are ignored by git.
+
 ## Run it
 
 ```bash
@@ -99,10 +115,17 @@ pytest -v           # tests
 | Value has converged | N = 500 and N = 1,000 agree within $0.10 |
 | Gap breakdown | The three parts sum to the Excel's −35.07 |
 | Premium rises with dividend | Early-exercise premium increases with the yield |
+| Flat surface = flat vol | Same price when every vol on the grid is equal |
+| Grid points and strike interpolation | Exact at grid points, linear in vol between strikes |
+| Expiry interpolation | Total variance lies between its neighbours, on a straight line |
+| Extrapolation | Flat beyond every edge |
+| CSV loader (6 tests) | Reads percent or decimals; rejects mixed units, gaps and bad grids; sample is labelled illustrative |
+| Skew raises the price | Surface vol at K = 208 is above ATM, and so is the price |
 
 ## Assumptions and limitations
 
-- One flat volatility, one flat interest rate and a constant default intensity
+- One volatility for the whole tree, even with a surface: it is matched to the conversion strike at maturity, not to every node
+- One flat interest rate and a constant default intensity
 - The stock does not fall when the issuer defaults; the holder simply receives 40% of face
 - The stock's growth rate is not raised to compensate for default risk, which follows the Excel and lowers the value of the share payoff
 - Continuous dividend yield; no issuer call and no dilution yet
