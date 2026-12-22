@@ -32,6 +32,7 @@ CHART_DIR = Path(__file__).parent / "charts"
 STEP_COUNTS = (5, 10, 25, 50, 100, 250, 500, 1000)
 DIVIDEND_YIELDS = (0.0, 0.0046, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06)
 LARGE_N = 1000
+PROFILE_SPOTS = np.linspace(10, 600, 60)
 
 # Assumed call terms: the exam question does not give any
 CALL_PRICE = 1100.0
@@ -69,6 +70,27 @@ def save(fig, name: str) -> None:
     fig.tight_layout()
     fig.savefig(CHART_DIR / name, dpi=160, facecolor="white")
     plt.close(fig)
+
+
+def plot_profile(inp: ConvertibleInputs, spots) -> None:
+    """The classic convertible picture: value against stock price, above floor and parity."""
+    cases = [replace(inp, spot=float(s)) for s in spots]
+    floor = bond_floor(inp)
+    today = price_convertible(inp).price
+    fig, ax = plt.subplots(figsize=(8, 4.8))
+    ax.plot(spots, [x.parity for x in cases], color=MUTED, linewidth=1.5, linestyle="--")
+    ax.axhline(floor, color=MUTED, linewidth=1.5, linestyle=":")
+    ax.plot(spots, [price_convertible(x).price for x in cases], color=BLUE, linewidth=2.4)
+    ax.plot(inp.spot, today, color=BLUE, marker="o", markersize=8)
+    ax.annotate(f"Today: S = {inp.spot:,.0f}, value {today:,.0f}", (inp.spot, today), xytext=(-12, 8),
+                textcoords="offset points", ha="right", color=INK, fontsize=9)
+    ax.text(600, floor - 40, f"Bond floor: {floor:,.0f}", ha="right", va="top", color=MUTED, fontsize=9)
+    ax.text(100, 430, "Conversion value\n(5 shares)", ha="left", va="top", color=MUTED, fontsize=9)
+    ax.text(470, 2640, "Convertible", ha="right", color=INK, fontsize=10)
+    ax.set_xlim(0, 610)
+    ax.set_ylim(0, 3200)
+    style_axes(ax, "Convertible value against stock price", "NVDA share price ($)", "Value per bond ($)")
+    save(fig, "profile.png")
 
 
 def plot_convergence(rows, bs: float, bs_adjusted: float) -> None:
@@ -221,6 +243,7 @@ if __name__ == "__main__":
 
     plot_default_beta(DEFAULT_BETAS, values, floors)
     plot_surface_comparison(fine, skewed)
+    plot_profile(replace(inp, steps=500), PROFILE_SPOTS)
     plot_convergence(rows, european, adjusted)
     plot_dividend_premium(DIVIDEND_YIELDS, premiums)
     print(f"\nCharts saved to {CHART_DIR.name}/")

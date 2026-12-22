@@ -406,3 +406,33 @@ def test_all_extensions_together_stay_within_bounds(inp, surface):
     assert res.price < price_convertible(no_call).price
     for S, V in zip(res.tree.prices[1:], res.values[1:]):
         assert np.all(V >= full.diluted_ratio * S - 1e-9)
+
+
+# --- Economic sanity checks ------------------------------------------------ #
+def test_no_default_no_dividend_matches_black_scholes(inp):
+    """
+    With no default and no dividend, early conversion is never worthwhile, so the
+    American tree should equal bond + ratio * BS call. Tolerance $0.10 (under 0.01% of
+    the price): what is left is binomial error, which shrinks as N grows.
+    """
+    clean = replace(inp, credit_spread=0.0, dividend_yield=0.0, steps=1000)
+    assert price_convertible(clean).price == pytest.approx(european_convertible(clean), abs=0.10)
+    assert early_exercise_premium(clean) == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("spot", [20, 100, 200, 300, 600, 1500])
+def test_worth_at_least_floor_and_conversion_value(inp, spot):
+    at_spot = replace(inp, spot=spot, steps=100)
+    assert price_convertible(at_spot).price >= max(bond_floor(at_spot), at_spot.parity) - 1e-9
+
+
+def test_deep_in_the_money_converts_today(inp):
+    """At a very high share price the holder should convert now, as the Excel's first node allows."""
+    res = price_convertible(replace(inp, spot=1500, steps=100))
+    assert res.decisions()[0] == ["Convert"]
+    assert res.price == pytest.approx(7500)
+
+
+def test_higher_vol_gives_higher_value(inp):
+    values = [price_convertible(replace(inp, steps=200, sigma=s)).price for s in (0.15, 0.25, 0.35, 0.45, 0.60)]
+    assert all(b > a for a, b in zip(values, values[1:]))

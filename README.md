@@ -31,7 +31,7 @@ u = exp(σ√Δt),  d = 1/u,  p = (exp((r_c − q_c)Δt) − d) / (u − d)
 Maturity:  V = max(Face + C, ratio × S)
 Continue:  cont = DF × [(1 − PD)(p V_up + (1 − p) V_down) + PD × R × Face]
 Earlier:   V = max(C + cont, ratio × S)      C only on annual coupon dates
-Today:     V = cont
+Today:     V = max(cont, ratio × S)          no coupon
 ```
 
 The holder gives up the coupon due at a node by converting there. The number of steps must be a multiple of the maturity in years, so that every coupon falls exactly on a node.
@@ -59,6 +59,12 @@ The convertible itself is hypothetical: it comes from an exam question and is no
 | Convertible, conversion at maturity only | 1,665.29 | 1,676.98 |
 
 Other Excel outputs: bond floor 943.41, conversion value today 1,500.00, conversion option 723.12, Black-Scholes European convertible 1,701.60.
+
+### Value against the stock price
+
+![Convertible profile](charts/profile.png)
+
+At low share prices the convertible behaves like the straight bond; at high ones it behaves like five shares. In between it is worth more than either, because the holder has not yet had to choose. The bond floor is flat here because this chart uses constant default risk (β = 0).
 
 ### Convergence, and why the tree is below Black-Scholes
 
@@ -172,6 +178,17 @@ python demo.py      # results tables + charts
 pytest -v           # tests
 ```
 
+## Files
+
+| File | Contents |
+|---|---|
+| `convertible.py` | Inputs, stock tree, pricer, bond floor and studies |
+| `black_scholes.py` | European call price |
+| `vol_surface.py` | Volatility surface and CSV loader |
+| `demo.py` | Prints every results table and saves the charts |
+| `test_convertible.py` | All tests |
+| `data/sample_vol_surface.csv` | Illustrative surface, not market data |
+
 ## Tests
 
 | Test | What it checks |
@@ -214,6 +231,10 @@ pytest -v           # tests
 | Soft-call trigger | Uses the contract conversion price, not the diluted one |
 | Negative dilution | Rejected with an error |
 | All extensions together | Worth less than without the call, and at least the diluted shares at every later node |
+| No default, no dividend | American tree is within $0.10 of bond + ratio × BS call at N = 1,000; the rest is binomial error |
+| Floor and conversion value (6 share prices) | Convertible is never worth less than either |
+| Deep in the money | Holder converts today, at exactly the share value |
+| Higher vol | Higher value |
 
 ## Assumptions and limitations
 

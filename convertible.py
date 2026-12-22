@@ -19,7 +19,7 @@ Bond pricing (backward induction), with DF = exp(-r_c * dt) and coupon C:
   - Continue:   cont = DF * [(1 - PD) * (p * V_up + (1 - p) * V_down) + PD * R * face]
   - Earlier:    V = max(C + cont, ratio * S)      (American conversion)
                 C is added only on annual coupon dates, whatever the step size
-  - Today:      V = cont                          (no coupon, no conversion check)
+  - Today:      V = max(cont, ratio * S)          (no coupon)
 
 Volatility:
   - Default: one flat vol (sigma) for the whole tree
@@ -44,7 +44,7 @@ Issuer call (off by default):
     Hold = cont (+ C on a coupon date). The holder then takes max(cash, ratio * S).
   - Soft call: with a call_trigger, the issuer may only call where
     S >= call_trigger * conversion price, and conversion price = face / ratio.
-  - As with conversion, there is no call check today (time 0) or at maturity.
+  - There is no call check today (time 0) or at maturity.
 
 Cross-checks, if conversion is only allowed at maturity (strike K = (face + C) / ratio):
   - Excel version:     bond floor + ratio * BS call
@@ -265,7 +265,7 @@ def price_convertible(inp: ConvertibleInputs, american: bool = True) -> Converti
     """
     Value the convertible by stepping back from maturity to today.
 
-    american : True -> the holder may convert at any node after today;
+    american : True -> the holder may convert at any node, including today;
                False -> conversion at maturity only (European), or if called
     """
     steps_per_year = inp.steps_per_year
@@ -302,8 +302,10 @@ def price_convertible(inp: ConvertibleInputs, american: bool = True) -> Converti
             convert.append(exercise)
             called.append(is_called)
         else:
-            V = cont  # today: no coupon, no conversion check
-            convert.append(np.array([False]))
+            conversion = inp.diluted_ratio * tree.prices[0]  # today: no coupon, no call
+            exercise = (conversion > cont) & american
+            V = np.where(exercise, conversion, cont)
+            convert.append(exercise)
             called.append(np.array([False]))
         values.append(V)
 
