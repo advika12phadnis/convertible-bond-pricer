@@ -26,6 +26,11 @@ Volatility:
   - With a vol_surface: the implied vol at the conversion option's own strike and
     expiry, surface.vol(K, T). It is still one vol for the whole tree.
 
+Stock-dependent default (off by default, beta = 0):
+  - lambda(S) = lambda_0 * (S / S0)^(-beta), with lambda_0 from the spread as above
+  - Each node uses its own PD for the step that starts there, so default becomes more
+    likely after the stock falls and less likely after it rises
+
 Issuer call (off by default):
   - A called holder is paid cash = call_price + accrued interest, or converts and
     gets the shares only. Accrued interest is the coupon earned since the last coupon
@@ -87,7 +92,11 @@ class ConvertibleInputs:
     call_start: float = 0.0                # years until the issuer may call
     call_trigger: float | None = None      # soft call, e.g. 1.30 = 130% of conversion price
 
+    default_beta: float = 0.0              # how fast default risk rises as the stock falls
+
     def __post_init__(self) -> None:
+        if self.default_beta < 0:
+            raise ValueError("default_beta cannot be negative")
         if self.call_price is not None and self.call_price <= 0:
             raise ValueError("call_price must be positive")
         if self.call_start < 0:
@@ -123,13 +132,18 @@ class ConvertibleInputs:
 
     @property
     def hazard(self) -> float:
-        """Default intensity (lambda), per year."""
+        """Default intensity (lambda_0), per year, at today's stock price."""
         return self.credit_spread / (1.0 - self.recovery)
 
     @property
     def pd_step(self) -> float:
-        """Probability of default during one step, given survival so far."""
+        """Probability of default during one step, given survival so far (beta = 0)."""
         return 1.0 - math.exp(-self.hazard * self.dt)
+
+    def pd_at(self, stock: np.ndarray) -> np.ndarray:
+        """Default probability for the step starting at each stock price."""
+        hazard = self.hazard * (stock / self.spot) ** (-self.default_beta)
+        return 1.0 - np.exp(-hazard * self.dt)
 
     @property
     def df_step(self) -> float:
@@ -244,7 +258,7 @@ def price_convertible(inp: ConvertibleInputs, american: bool = True) -> Converti
     steps_per_year = inp.steps_per_year
     tree = build_stock_tree(inp)
     n = inp.steps
-    default_payoff = inp.pd_step * inp.recovery * inp.face
+    recovery_payoff = inp.recovery * inp.face
 
     # Maturity: redeem (face + last coupon) or convert
     redeem = inp.face + inp.coupon
@@ -256,7 +270,8 @@ def price_convertible(inp: ConvertibleInputs, american: bool = True) -> Converti
 
     for i in range(n - 1, -1, -1):
         expected = tree.p * V[1:] + (1.0 - tree.p) * V[:-1]
-        cont = inp.df_step * ((1.0 - inp.pd_step) * expected + default_payoff)
+        pd = inp.pd_at(tree.prices[i])
+        cont = inp.df_step * ((1.0 - pd) * expected + pd * recovery_payoff)
         if i > 0:
             hold = cont + (inp.coupon if i % steps_per_year == 0 else 0.0)
             conversion = inp.conversion_ratio * tree.prices[i]
@@ -292,7 +307,15 @@ def bond_floor(inp: ConvertibleInputs) -> float:
     """
     Straight bond with the same default model, from discounted expected cash flows.
     Each step pays the promised cash flow on survival, or recovery on default.
+
+    With default_beta > 0 default depends on the stock path, so there is no simple
+    sum: the bond is priced on the same tree with conversion and call removed.
     """
+    if inp.default_beta > 0:
+        straight = replace(inp, conversion_ratio=0.0, sigma=inp.vol, vol_surface=None,
+                           call_price=None, call_trigger=None)
+        return price_convertible(straight).price
+
     k = np.arange(1, inp.steps + 1)
     promised = np.where(k % inp.steps_per_year == 0, inp.coupon, 0.0)
     promised[-1] += inp.face
@@ -316,7 +339,10 @@ def european_convertible_default_adjusted(inp: ConvertibleInputs) -> float:
     """
     Same, but the share payoff is only received if the issuer survives to maturity,
     so the call is multiplied by the survival probability exp(-lambda * T).
+    Needs default to be independent of the stock (beta = 0).
     """
+    if inp.default_beta > 0:
+        raise ValueError("the default-adjusted formula only holds for default_beta = 0")
     survival = math.exp(-inp.hazard * inp.maturity)
     return bond_floor(inp) + inp.conversion_ratio * survival * bs_option_per_share(inp)
 

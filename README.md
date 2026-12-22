@@ -2,7 +2,22 @@
 
 A convertible bond pays coupons and principal like an ordinary bond, but the holder can swap it for a fixed number of the issuer's shares. It is worth at least as much as the straight bond, and the extra value is the conversion option.
 
-This repo turns a 5-step Excel model of an NVIDIA convertible into tested Python, then extends it. Work in progress: the N-step engine, the volatility surface and the issuer call are done; stock-dependent default and dilution come next.
+This repo turns a 5-step Excel model of an NVIDIA convertible into tested Python, then extends it. Work in progress: the N-step engine, the volatility surface and the issuer call and stock-dependent default are done; dilution comes next.
+
+## What this adds beyond the Excel
+
+The Excel is a 5-step tree with constant inputs, and its notes list what that leaves out. The Python first reproduces it to 1e-6, then takes those points one at a time. Every extension is off by default.
+
+| In the Excel | In this repo | Effect on value |
+|---|---|---|
+| 5 yearly steps, conversion checked once a year | Any multiple of 5 steps, with coupons kept on their annual dates | 1,666.53 → 1,688.01 at N = 1,000 |
+| Notes that Black-Scholes assumes no default and infinite steps | Measures each cause of the −35.07 gap and adds a default-adjusted formula the tree converges to | Default −24.62, steps −11.69, early conversion +1.25 |
+| Notes that a higher dividend makes early conversion more attractive | Prices the American and European versions side by side across dividend yields | Premium 11.03 at 0.46%, 134.55 at a hypothetical 6% |
+| One at-the-money volatility | Volatility surface, read at the conversion option's own strike | +25.91 on an **illustrative** surface |
+| No issuer call | Hard call, soft-call trigger and accrued interest | About −60 with **assumed** terms: 1,100 from year 3 |
+| Constant default risk | Default risk that rises as the stock falls, set by β | +0.77 to −13.42 for an **assumed** β of 0.5 to 2 |
+
+The parameter β, the call terms and the volatility surface are not in the Excel and are not market data. Each effect is measured on its own at N = 1,000 against 1,688.01 (the first row is against the Excel value), so they should not be added together.
 
 ## Model
 
@@ -62,7 +77,7 @@ The 5-step tree is $35.07 below the Black-Scholes cross-check. That gap splits i
 | Early conversion | +1.25 |
 | **Total** | **−35.07** |
 
-So most of the gap is a difference in default treatment, and adding steps does not close it. Multiplying the call by the survival probability exp(−λT) gives 1,676.94, which the European tree matches to within $0.10 at N = 1,000.
+The Excel notes both default and step count as causes; this shows how much each contributes. Most of the gap is a difference in default treatment, and adding steps does not close it. Multiplying the call by the survival probability exp(−λT) gives 1,676.94, which the European tree matches to within $0.10 at N = 1,000.
 
 ### Early conversion and the dividend yield
 
@@ -109,6 +124,28 @@ From `call_start` on, the issuer calls at any node where holding is worth more t
 
 A call from year 3 costs the holder about $60. At $300 the shares held through the bond are already worth $1,500, well above the call price, so the issuer usually calls to force conversion rather than to pay cash. The holder loses the remaining coupons and the downside protection. The soft call is worth more to the holder because it blocks calls when the share price is below $260.
 
+### Default risk that rises as the stock falls
+
+The Excel uses the same default probability at every node. Here each node has its own intensity, which depends on the share price there:
+
+```
+λ(S) = λ₀ × (S / S₀)^(−β)
+```
+
+λ₀ still comes from the credit spread. β sets how strongly default risk reacts: at β = 0 it is constant, as in the Excel, and at β = 1 it doubles when the share price halves. **β is an assumption**, not an estimate from market data.
+
+![Value against beta](charts/default_beta.png)
+
+| β (N = 1,000) | 0 | 0.5 | 1 | 1.5 | 2 |
+|---|---|---|---|---|---|
+| Convertible | 1,688.01 | 1,688.78 | 1,687.43 | 1,683.04 | 1,674.59 |
+| Bond floor | 943.68 | 942.60 | 939.87 | 934.74 | 926.11 |
+| Default probability per year at S = $150 | 0.67% | 0.94% | 1.33% | 1.87% | 2.64% |
+
+A higher β always lowers the bond floor, but it barely moves the convertible until β is above 1. Two effects offset each other. When the stock falls, default becomes more likely just as the holder relies on the bond. When the stock rises, default becomes less likely, which protects the large conversion payoffs. In the 5-step tree with β = 1, the value after one down move falls by $9.17 and the value after one up move rises by $14.14.
+
+λ₀ is held fixed as β changes, so with a high β the straight bond is worth less than the market spread implies. A calibrated version would lower λ₀ to keep the straight bond at its market price.
+
 ## Run it
 
 ```bash
@@ -122,7 +159,7 @@ pytest -v           # tests
 | Test | What it checks |
 |---|---|
 | Excel targets (9 tests) | Every Excel output matches to 1e-6 |
-| Excel decisions | Convert/Hold matches the Excel at every node |
+| Excel decisions | Convert/Hold matches the Excel decision cells at every node |
 | Decisions agree with values | Convert nodes are worth exactly the shares |
 | No conversion = bond floor | Tree reduces to the straight bond, for N = 5 to 250 |
 | Coupons independent of N | Default-free bond matches a hand calculation at any N |
@@ -145,11 +182,17 @@ pytest -v           # tests
 | Accrued interest (2 tests) | Builds up between coupon dates and is paid on a cash call |
 | Callable straight bond | Holder is paid cash and value is capped at the call price plus the coupon |
 | Bad call terms (3 tests) | Rejected with an error |
+| β = 0 | Same default probability at every stock price, and the Excel value |
+| β = 1 | Default intensity doubles when the stock halves |
+| β in down-states (3 tests) and up-states | Lowers value at every node below today's price; raises it after an up move |
+| β and the bond floor (2 tests) | Higher β lowers the floor; the tree-priced floor joins the formula at β = 0 |
+| β with no credit spread | No effect |
+| β limits | Negative β, or the default-adjusted formula with β > 0, gives an error |
 
 ## Assumptions and limitations
 
 - One volatility for the whole tree, even with a surface: it is matched to the conversion strike at maturity, not to every node
-- One flat interest rate and a constant default intensity
+- One flat interest rate and, unless β is set, a constant default intensity
 - The stock does not fall when the issuer defaults; the holder simply receives 40% of face
 - The stock's growth rate is not raised to compensate for default risk, which follows the Excel and lowers the value of the share payoff
 - Continuous dividend yield; no dilution yet

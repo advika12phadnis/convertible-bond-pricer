@@ -298,3 +298,54 @@ def test_callable_straight_bond_is_capped(inp):
 def test_bad_call_terms_rejected(inp, bad):
     with pytest.raises(ValueError):
         replace(inp, **bad)
+
+
+# --- 3c: stock-dependent default ------------------------------------------- #
+def test_beta_zero_gives_the_same_default_probability_everywhere(inp):
+    """beta = 0 is the Phase 1 model, so the Excel targets above also cover it."""
+    assert inp.default_beta == 0
+    np.testing.assert_allclose(inp.pd_at(np.array([50.0, 300.0, 1500.0])), inp.pd_step, rtol=1e-12)
+    assert price_convertible(replace(inp, default_beta=0.0)).price == pytest.approx(1666.532114623894, abs=TOL)
+
+
+def test_beta_one_doubles_intensity_when_stock_halves(inp):
+    pd = replace(inp, default_beta=1.0).pd_at(np.array([150.0, 300.0, 600.0]))
+    np.testing.assert_allclose(-np.log(1 - pd), inp.hazard * np.array([2.0, 1.0, 0.5]))
+
+
+@pytest.mark.parametrize("beta", [0.5, 1.0, 2.0])
+def test_beta_lowers_value_in_down_states(inp, beta):
+    """Every node before maturity where the stock is below today's price loses value."""
+    base = price_convertible(inp)
+    risky = price_convertible(replace(inp, default_beta=beta))
+    for i in range(1, inp.steps):
+        down = base.tree.prices[i] < inp.spot - 1e-6
+        assert np.all(risky.values[i][down] < base.values[i][down])
+
+
+def test_beta_raises_value_in_up_states(inp):
+    """After one up move default is less likely, so the bond is worth more there."""
+    up = [price_convertible(replace(inp, default_beta=b)).values[1][1] for b in (0.0, 1.0)]
+    assert up[1] > up[0]
+
+
+def test_beta_lowers_bond_floor(inp):
+    floors = [bond_floor(replace(inp, steps=100, default_beta=b)) for b in (0.0, 0.5, 1.0, 2.0)]
+    assert all(b < a for a, b in zip(floors, floors[1:]))
+
+
+def test_floor_formula_and_tree_floor_join_up(inp):
+    """The tree-priced floor used for beta > 0 tends to the closed form as beta goes to 0."""
+    assert bond_floor(replace(inp, default_beta=1e-10)) == pytest.approx(bond_floor(inp), abs=1e-6)
+
+
+def test_beta_with_no_credit_spread_changes_nothing(inp):
+    safe = replace(inp, credit_spread=0.0)
+    assert price_convertible(replace(safe, default_beta=2.0)).price == price_convertible(safe).price
+
+
+def test_beta_limits(inp):
+    with pytest.raises(ValueError):
+        replace(inp, default_beta=-0.5)
+    with pytest.raises(ValueError):
+        european_convertible_default_adjusted(replace(inp, default_beta=1.0))

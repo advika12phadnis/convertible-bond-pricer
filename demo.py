@@ -1,6 +1,6 @@
 """
-Prints the Excel replica, the N-step studies, the vol-surface comparison and
-the issuer call, and saves the charts to charts/.
+Prints the Excel replica, the N-step studies, the vol-surface comparison,
+the issuer call and stock-dependent default, and saves the charts to charts/.
 """
 
 from __future__ import annotations
@@ -37,6 +37,9 @@ LARGE_N = 1000
 CALL_PRICE = 1100.0
 CALL_STARTS = (1, 2, 3, 4)
 CALL_TRIGGER = 1.30
+
+# Assumed range for how strongly default risk reacts to the stock price
+DEFAULT_BETAS = (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
 
 # To use a real surface, change both lines: the label is printed on the chart
 SURFACE_FILE = Path(__file__).parent / "data" / "sample_vol_surface.csv"
@@ -125,6 +128,21 @@ def plot_surface_comparison(flat: ConvertibleInputs, skewed: ConvertibleInputs) 
     plt.close(fig)
 
 
+def plot_default_beta(betas, values, floors) -> None:
+    """Two panels with the same y-axis span, so the slopes can be compared."""
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.4))
+    panels = [(axes[0], values, BLUE, "Convertible value"), (axes[1], floors, ORANGE, "Bond floor (straight bond)")]
+    for ax, series, color, title in panels:
+        ax.plot(betas, series, color=color, linewidth=2, marker="o", markersize=6)
+        for k, offset in ((0, 9), (len(betas) - 1, -17)):  # label above the first point, below the last
+            ax.annotate(f"{series[k]:,.0f}", (betas[k], series[k]), xytext=(0, offset), textcoords="offset points",
+                        ha="center", color=INK, fontsize=9)
+        ax.set_ylim(max(series) - 22, max(series) + 4)
+        style_axes(ax, title, "β (assumed)", "Value per bond ($)")
+    fig.tight_layout(w_pad=3)
+    save(fig, "default_beta.png")
+
+
 if __name__ == "__main__":
     inp = ConvertibleInputs()
     fine = replace(inp, steps=LARGE_N)
@@ -183,6 +201,15 @@ if __name__ == "__main__":
         soft = replace(hard, call_trigger=CALL_TRIGGER)
         print(f"   {f'Year {start}':<14}{price_convertible(hard).price:>11.2f}{price_convertible(soft).price:>11.2f}")
 
+    by_beta = [replace(fine, default_beta=b) for b in DEFAULT_BETAS]
+    values, floors = [price_convertible(x).price for x in by_beta], [bond_floor(x) for x in by_beta]
+    print(f"\n7. Stock-dependent default, N = {LARGE_N}, flat vol, no call (beta is an assumption)")
+    print(f"   {'Beta':>5}{'Convertible':>13}{'Bond floor':>12}{'PD/yr at $150':>15}")
+    for x, value, floor_b in zip(by_beta, values, floors):
+        pd_150 = replace(x, steps=x.maturity).pd_at(np.array([150.0]))[0]
+        print(f"   {x.default_beta:>5.2f}{value:>13.2f}{floor_b:>12.2f}{pd_150:>15.2%}")
+
+    plot_default_beta(DEFAULT_BETAS, values, floors)
     plot_surface_comparison(fine, skewed)
     plot_convergence(rows, european, adjusted)
     plot_dividend_premium(DIVIDEND_YIELDS, premiums)
