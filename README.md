@@ -2,7 +2,7 @@
 
 A convertible bond pays coupons and principal like an ordinary bond, but the holder can swap it for a fixed number of the issuer's shares. It is worth at least as much as the straight bond, and the extra value is the conversion option.
 
-This repo turns a 5-step Excel model of an NVIDIA convertible into tested Python, then extends it. Work in progress: the N-step engine, the volatility surface and the issuer call and stock-dependent default are done; dilution comes next.
+This repo turns a 5-step Excel model of an NVIDIA convertible into tested Python, then extends it. The extensions are a volatility surface, an issuer call, stock-dependent default risk and dilution.
 
 ## What this adds beyond the Excel
 
@@ -16,8 +16,9 @@ The Excel is a 5-step tree with constant inputs, and its notes list what that le
 | One at-the-money volatility | Volatility surface, read at the conversion option's own strike | +25.91 on an **illustrative** surface |
 | No issuer call | Hard call, soft-call trigger and accrued interest | About −60 with **assumed** terms: 1,100 from year 3 |
 | Constant default risk | Default risk that rises as the stock falls, set by β | +0.77 to −13.42 for an **assumed** β of 0.5 to 2 |
+| No dilution | Each new share is worth S / (1 + dilution) | −12.47 to −112.48 for an **assumed** 1% to 10% dilution |
 
-The parameter β, the call terms and the volatility surface are not in the Excel and are not market data. Each effect is measured on its own at N = 1,000 against 1,688.01 (the first row is against the Excel value), so they should not be added together.
+The parameter β, the call terms, the dilution levels and the volatility surface are not in the Excel and are not market data. Each effect is measured on its own at N = 1,000 against 1,688.01 (the first row is against the Excel value), so they should not be added together.
 
 ## Model
 
@@ -146,6 +147,23 @@ A higher β always lowers the bond floor, but it barely moves the convertible un
 
 λ₀ is held fixed as β changes, so with a high β the straight bond is worth less than the market spread implies. A calibrated version would lower λ₀ to keep the straight bond at its market price.
 
+### Dilution
+
+When holders convert, the company issues new shares, so each share is worth slightly less. The conversion value becomes
+
+```
+ratio × S / (1 + dilution),   dilution = new shares ÷ existing shares if every bond converts
+```
+
+This also raises the effective strike, from $208 to $208 × (1 + dilution). **The dilution levels are assumptions**; the exam question gives no issue size.
+
+| Dilution (N = 1,000) | 0% | 1% | 2.5% | 5% | 10% |
+|---|---|---|---|---|---|
+| Convertible | 1,688.01 | 1,675.54 | 1,657.44 | 1,628.64 | 1,575.53 |
+| Conversion value today | 1,500.00 | 1,485.15 | 1,463.41 | 1,428.57 | 1,363.64 |
+
+The convertible loses less than its conversion value does, because the bond floor is not diluted. Dilution matters most when the issue is large relative to the company.
+
 ## Run it
 
 ```bash
@@ -188,6 +206,14 @@ pytest -v           # tests
 | β and the bond floor (2 tests) | Higher β lowers the floor; the tree-priced floor joins the formula at β = 0 |
 | β with no credit spread | No effect |
 | β limits | Negative β, or the default-adjusted formula with β > 0, gives an error |
+| Zero dilution | Excel value |
+| More dilution (2 tests) | Lower value |
+| Dilution by hand | At 25%, five shares price exactly like four undiluted ones |
+| Dilution and the straight bond | Bond floor is unchanged, and extreme dilution leaves only the floor |
+| Diluted European tree | Within $0.10 of the default-adjusted formula |
+| Soft-call trigger | Uses the contract conversion price, not the diluted one |
+| Negative dilution | Rejected with an error |
+| All extensions together | Worth less than without the call, and at least the diluted shares at every later node |
 
 ## Assumptions and limitations
 
@@ -195,8 +221,9 @@ pytest -v           # tests
 - One flat interest rate and, unless β is set, a constant default intensity
 - The stock does not fall when the issuer defaults; the holder simply receives 40% of face
 - The stock's growth rate is not raised to compensate for default risk, which follows the Excel and lowers the value of the share payoff
-- Continuous dividend yield; no dilution yet
+- Continuous dividend yield
 - The issuer calls as soon as it pays to, with no notice period, and a soft-call trigger looks at one day's price rather than an average
+- Dilution assumes every bond converts and that today's share price does not already reflect it; a market price often does once a convertible has been announced
 
 ## Next steps
 

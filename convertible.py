@@ -31,6 +31,11 @@ Stock-dependent default (off by default, beta = 0):
   - Each node uses its own PD for the step that starts there, so default becomes more
     likely after the stock falls and less likely after it rises
 
+Dilution (off by default):
+  - Conversion creates new shares, so each share received is worth S / (1 + dilution),
+    where dilution = new shares / existing shares if every bond converts
+  - Wherever the model compares or pays ratio * S, it uses ratio * S / (1 + dilution)
+
 Issuer call (off by default):
   - A called holder is paid cash = call_price + accrued interest, or converts and
     gets the shares only. Accrued interest is the coupon earned since the last coupon
@@ -93,10 +98,13 @@ class ConvertibleInputs:
     call_trigger: float | None = None      # soft call, e.g. 1.30 = 130% of conversion price
 
     default_beta: float = 0.0              # how fast default risk rises as the stock falls
+    dilution: float = 0.0                  # new shares / existing shares if all bonds convert
 
     def __post_init__(self) -> None:
         if self.default_beta < 0:
             raise ValueError("default_beta cannot be negative")
+        if self.dilution < 0:
+            raise ValueError("dilution cannot be negative")
         if self.call_price is not None and self.call_price <= 0:
             raise ValueError("call_price must be positive")
         if self.call_start < 0:
@@ -151,15 +159,20 @@ class ConvertibleInputs:
         return math.exp(-self.r_c * self.dt)
 
     @property
+    def diluted_ratio(self) -> float:
+        """Shares per bond after dilution, measured in today's undiluted shares."""
+        return self.conversion_ratio / (1.0 + self.dilution)
+
+    @property
     def effective_strike(self) -> float:
         """Share price at which converting at maturity beats redemption."""
         if self.conversion_ratio <= 0:
             raise ValueError("there is no conversion strike when the conversion ratio is 0")
-        return (self.face + self.coupon) / self.conversion_ratio
+        return (self.face + self.coupon) / self.diluted_ratio
 
     @property
     def conversion_price(self) -> float:
-        """Face value given up per share received."""
+        """Face value given up per share received: a contract term, so not diluted."""
         if self.conversion_ratio <= 0:
             raise ValueError("there is no conversion price when the conversion ratio is 0")
         return self.face / self.conversion_ratio
@@ -174,7 +187,7 @@ class ConvertibleInputs:
     @property
     def parity(self) -> float:
         """Conversion value today."""
-        return self.conversion_ratio * self.spot
+        return self.diluted_ratio * self.spot
 
 
 # --------------------------------------------------------------------------- #
@@ -262,7 +275,7 @@ def price_convertible(inp: ConvertibleInputs, american: bool = True) -> Converti
 
     # Maturity: redeem (face + last coupon) or convert
     redeem = inp.face + inp.coupon
-    conversion = inp.conversion_ratio * tree.prices[n]
+    conversion = inp.diluted_ratio * tree.prices[n]
     V = np.maximum(redeem, conversion)
     values = [V]
     convert = [conversion > redeem]
@@ -274,7 +287,7 @@ def price_convertible(inp: ConvertibleInputs, american: bool = True) -> Converti
         cont = inp.df_step * ((1.0 - pd) * expected + pd * recovery_payoff)
         if i > 0:
             hold = cont + (inp.coupon if i % steps_per_year == 0 else 0.0)
-            conversion = inp.conversion_ratio * tree.prices[i]
+            conversion = inp.diluted_ratio * tree.prices[i]
             exercise = (conversion > hold) & american
             V = np.where(exercise, conversion, hold)
 
@@ -332,7 +345,7 @@ def bs_option_per_share(inp: ConvertibleInputs) -> float:
 
 def european_convertible(inp: ConvertibleInputs) -> float:
     """Excel cross-check: bond floor + ratio * BS call (the call ignores default)."""
-    return bond_floor(inp) + inp.conversion_ratio * bs_option_per_share(inp)
+    return bond_floor(inp) + inp.diluted_ratio * bs_option_per_share(inp)
 
 
 def european_convertible_default_adjusted(inp: ConvertibleInputs) -> float:
@@ -344,7 +357,7 @@ def european_convertible_default_adjusted(inp: ConvertibleInputs) -> float:
     if inp.default_beta > 0:
         raise ValueError("the default-adjusted formula only holds for default_beta = 0")
     survival = math.exp(-inp.hazard * inp.maturity)
-    return bond_floor(inp) + inp.conversion_ratio * survival * bs_option_per_share(inp)
+    return bond_floor(inp) + inp.diluted_ratio * survival * bs_option_per_share(inp)
 
 
 # --------------------------------------------------------------------------- #

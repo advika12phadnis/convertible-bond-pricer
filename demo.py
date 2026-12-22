@@ -1,6 +1,6 @@
 """
 Prints the Excel replica, the N-step studies, the vol-surface comparison,
-the issuer call and stock-dependent default, and saves the charts to charts/.
+the issuer call, stock-dependent default and dilution, and saves the charts to charts/.
 """
 
 from __future__ import annotations
@@ -40,6 +40,9 @@ CALL_TRIGGER = 1.30
 
 # Assumed range for how strongly default risk reacts to the stock price
 DEFAULT_BETAS = (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
+
+# Assumed: the exam question gives no issue size, so dilution is unknown
+DILUTIONS = (0.0, 0.01, 0.025, 0.05, 0.10)
 
 # To use a real surface, change both lines: the label is printed on the chart
 SURFACE_FILE = Path(__file__).parent / "data" / "sample_vol_surface.csv"
@@ -208,6 +211,13 @@ if __name__ == "__main__":
     for x, value, floor_b in zip(by_beta, values, floors):
         pd_150 = replace(x, steps=x.maturity).pd_at(np.array([150.0]))[0]
         print(f"   {x.default_beta:>5.2f}{value:>13.2f}{floor_b:>12.2f}{pd_150:>15.2%}")
+
+    print(f"\n8. Dilution, N = {LARGE_N}, flat vol, no call (dilution is an assumption)")
+    print(f"   {'Dilution':>9}{'Convertible':>13}{'Change':>10}{'Conversion value':>18}")
+    for dilution in DILUTIONS:
+        x = replace(fine, dilution=dilution)
+        value = price_convertible(x).price
+        print(f"   {dilution:>9.1%}{value:>13.2f}{value - values[0]:>10.2f}{x.parity:>18.2f}")
 
     plot_default_beta(DEFAULT_BETAS, values, floors)
     plot_surface_comparison(fine, skewed)

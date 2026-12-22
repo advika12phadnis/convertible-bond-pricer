@@ -349,3 +349,60 @@ def test_beta_limits(inp):
         replace(inp, default_beta=-0.5)
     with pytest.raises(ValueError):
         european_convertible_default_adjusted(replace(inp, default_beta=1.0))
+
+
+# --- 3d: dilution ---------------------------------------------------------- #
+def test_zero_dilution_reproduces_excel(inp):
+    assert inp.dilution == 0
+    assert price_convertible(replace(inp, dilution=0.0)).price == pytest.approx(1666.532114623894, abs=TOL)
+
+
+@pytest.mark.parametrize("steps", [5, 100])
+def test_more_dilution_gives_lower_value(inp, steps):
+    values = [
+        price_convertible(replace(inp, steps=steps, dilution=x)).price for x in (0.0, 0.01, 0.05, 0.10, 0.50)
+    ]
+    assert all(b < a for a, b in zip(values, values[1:]))
+
+
+def test_dilution_by_hand(inp):
+    """At 25% dilution five shares are worth four: 4 x 300 today, and the strike is 1,040 / 4."""
+    diluted = replace(inp, dilution=0.25)
+    assert diluted.parity == pytest.approx(1200)
+    assert diluted.effective_strike == pytest.approx(260)
+    four_shares = replace(inp, conversion_ratio=4.0)
+    assert price_convertible(diluted).price == pytest.approx(price_convertible(four_shares).price, abs=1e-9)
+
+
+def test_dilution_does_not_touch_the_straight_bond(inp):
+    assert bond_floor(replace(inp, dilution=0.5)) == bond_floor(inp)
+    huge = replace(inp, dilution=1e9)
+    assert price_convertible(huge).price == pytest.approx(bond_floor(inp), abs=TOL)
+
+
+def test_diluted_european_tree_converges_to_default_adjusted_bs(inp):
+    fine = replace(inp, steps=1000, dilution=0.10)
+    tree = price_convertible(fine, american=False).price
+    assert tree == pytest.approx(european_convertible_default_adjusted(fine), abs=0.10)
+
+
+def test_soft_call_trigger_is_not_diluted(inp):
+    """The trigger compares the market share price with the contract's conversion price."""
+    assert replace(inp, dilution=0.10).conversion_price == inp.conversion_price == 200
+
+
+def test_negative_dilution_rejected(inp):
+    with pytest.raises(ValueError):
+        replace(inp, dilution=-0.1)
+
+
+# --- All extensions together ----------------------------------------------- #
+def test_all_extensions_together_stay_within_bounds(inp, surface):
+    """Below the same bond without a call, and never below the diluted shares after today."""
+    full = replace(inp, steps=100, vol_surface=surface, default_beta=1.0, dilution=0.05,
+                   call_price=1100, call_start=3, call_trigger=1.3)
+    res = price_convertible(full)
+    no_call = replace(full, call_price=None, call_trigger=None)
+    assert res.price < price_convertible(no_call).price
+    for S, V in zip(res.tree.prices[1:], res.values[1:]):
+        assert np.all(V >= full.diluted_ratio * S - 1e-9)
