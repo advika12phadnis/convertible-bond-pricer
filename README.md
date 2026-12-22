@@ -95,19 +95,19 @@ Converting at maturity means giving up $1,040 for 5 shares, so the option's stri
 
 ### Issuer call
 
-From `call_start` on, the issuer calls at any node where holding is worth more than the call price. The holder then takes the larger of the call price and the shares. A soft call adds a condition: the share price must be at least `call_trigger` × the conversion price (1,000 / 5 = $200, so a 130% trigger is $260).
+From `call_start` on, the issuer calls at any node where holding is worth more than the cash it would pay: the call price plus accrued interest (the coupon earned since the last coupon date, or the full $40 on a coupon date). The holder then takes the larger of that cash and the shares. A holder who converts does not receive accrued interest. A soft call adds a condition: the share price must be at least `call_trigger` × the conversion price (1,000 / 5 = $200, so a 130% trigger is $260).
 
 **The call terms are assumptions**; the exam question does not give any. Call price $1,100, flat ATM vol, N = 1,000:
 
 | Call starts | Hard call | Soft call, 130% trigger |
 |---|---|---|
-| Year 1 | 1,523.21 | 1,555.01 |
-| Year 2 | 1,580.58 | 1,608.17 |
-| Year 3 | 1,625.03 | 1,645.88 |
-| Year 4 | 1,661.08 | 1,673.34 |
+| Year 1 | 1,526.48 | 1,555.01 |
+| Year 2 | 1,583.76 | 1,608.17 |
+| Year 3 | 1,627.65 | 1,645.88 |
+| Year 4 | 1,662.83 | 1,673.34 |
 | Not callable | 1,688.01 | 1,688.01 |
 
-A call from year 3 costs the holder about $63. At $300 the shares held through the bond are already worth $1,500, well above the call price, so the issuer usually calls to force conversion rather than to pay cash. The holder loses the remaining coupons and the downside protection. The soft call is worth more to the holder because it blocks calls when the share price is below $260.
+A call from year 3 costs the holder about $60. At $300 the shares held through the bond are already worth $1,500, well above the call price, so the issuer usually calls to force conversion rather than to pay cash. The holder loses the remaining coupons and the downside protection. The soft call is worth more to the holder because it blocks calls when the share price is below $260.
 
 ## Run it
 
@@ -142,7 +142,8 @@ pytest -v           # tests
 | Later call start | Higher value |
 | Soft call | Lies between the hard call and no call |
 | Called node by hand | Year 4 at S = 300 is forced to 5 × 300 = 1,500 |
-| Callable straight bond | Holder is paid cash and value is capped at the call price |
+| Accrued interest (2 tests) | Builds up between coupon dates and is paid on a cash call |
+| Callable straight bond | Holder is paid cash and value is capped at the call price plus the coupon |
 | Bad call terms (3 tests) | Rejected with an error |
 
 ## Assumptions and limitations
@@ -152,7 +153,7 @@ pytest -v           # tests
 - The stock does not fall when the issuer defaults; the holder simply receives 40% of face
 - The stock's growth rate is not raised to compensate for default risk, which follows the Excel and lowers the value of the share payoff
 - Continuous dividend yield; no dilution yet
-- The issuer calls as soon as it pays to, with no notice period. The call price includes any coupon due that day, and a soft-call trigger looks at one day's price rather than an average
+- The issuer calls as soon as it pays to, with no notice period, and a soft-call trigger looks at one day's price rather than an average
 
 ## Next steps
 

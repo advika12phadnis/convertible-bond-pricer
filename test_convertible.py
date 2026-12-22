@@ -8,6 +8,7 @@ import pytest
 
 from convertible import (
     ConvertibleInputs,
+    accrued_interest,
     bond_floor,
     bs_option_per_share,
     build_stock_tree,
@@ -272,11 +273,24 @@ def test_called_node_by_hand(inp):
     assert res.decisions()[4] == ["Hold", "Hold", "Called: convert", "Called: convert", "Convert"]
 
 
+def test_accrued_interest(inp):
+    """Quarterly steps: $10 builds up each quarter, and the full $40 is due on coupon dates."""
+    quarterly = replace(inp, steps=20)
+    assert [accrued_interest(quarterly, i) for i in range(6)] == [0, 10, 20, 30, 40, 10]
+
+
+def test_called_for_cash_includes_accrued(inp):
+    """Year 3 at S = 210.66: the shares are worth 1,053, so the holder takes 1,100 + 40."""
+    res = price_convertible(replace(inp, call_price=1100, call_start=3))
+    assert res.decisions()[3][1] == "Called: cash"
+    assert res.values[3][1] == pytest.approx(1140)
+
+
 def test_callable_straight_bond_is_capped(inp):
-    """With no conversion right, a called holder receives cash, never more than the call price."""
+    """With no conversion right, a called holder receives cash, at most the call price plus the $100 coupon."""
     res = price_convertible(replace(inp, conversion_ratio=0.0, coupon_rate=0.10, call_price=1000))
     assert res.price < bond_floor(replace(inp, coupon_rate=0.10))
-    assert all(np.all(v <= 1000) for v in res.values[1:-1])
+    assert all(np.all(v <= 1100) for v in res.values[1:-1])
     assert "Called: cash" in res.decisions()[4]
 
 

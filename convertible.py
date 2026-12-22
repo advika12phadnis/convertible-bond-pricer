@@ -27,9 +27,11 @@ Volatility:
     expiry, surface.vol(K, T). It is still one vol for the whole tree.
 
 Issuer call (off by default):
-  - From call_start on, the issuer calls at any node where Hold > call_price, where
-    Hold = C + cont. The holder then takes max(call_price, ratio * S).
-  - The call price is the full amount paid: no coupon is added on top.
+  - A called holder is paid cash = call_price + accrued interest, or converts and
+    gets the shares only. Accrued interest is the coupon earned since the last coupon
+    date, and the full coupon C on a coupon date.
+  - From call_start on, the issuer calls at any node where Hold > cash, where
+    Hold = cont (+ C on a coupon date). The holder then takes max(cash, ratio * S).
   - Soft call: with a call_trigger, the issuer may only call where
     S >= call_trigger * conversion price, and conversion price = face / ratio.
   - As with conversion, there is no call check today (time 0) or at maturity.
@@ -81,7 +83,7 @@ class ConvertibleInputs:
 
     # Extensions (off by default, which gives the Excel model)
     vol_surface: VolSurface | None = None  # if set, replaces the flat sigma
-    call_price: float | None = None        # dollars per bond; None = not callable
+    call_price: float | None = None        # before accrued interest; None = not callable
     call_start: float = 0.0                # years until the issuer may call
     call_trigger: float | None = None      # soft call, e.g. 1.30 = 130% of conversion price
 
@@ -215,6 +217,14 @@ class ConvertibleResult:
         ]
 
 
+def accrued_interest(inp: ConvertibleInputs, step: int) -> float:
+    """Coupon earned since the last coupon date; the full coupon on a coupon date."""
+    since_coupon = step % inp.steps_per_year
+    if since_coupon == 0:
+        return inp.coupon if step > 0 else 0.0
+    return inp.coupon * since_coupon / inp.steps_per_year
+
+
 def _call_allowed(inp: ConvertibleInputs, time: float, stock: np.ndarray) -> np.ndarray:
     """True at the nodes where the contract lets the issuer call."""
     if inp.call_price is None or time < inp.call_start - 1e-9:  # allow for rounding in i * dt
@@ -253,13 +263,15 @@ def price_convertible(inp: ConvertibleInputs, american: bool = True) -> Converti
             exercise = (conversion > hold) & american
             V = np.where(exercise, conversion, hold)
 
-            # Issuer calls if holding is worth more than the call price. Where the
+            # Issuer calls if holding is worth more than the cash it would pay. Where the
             # holder was converting anyway, the call changes nothing.
             is_called = np.zeros(i + 1, dtype=bool)
             if inp.call_price is not None:
-                is_called = _call_allowed(inp, i * inp.dt, tree.prices[i]) & (hold > inp.call_price) & ~exercise
-                V = np.where(is_called, np.maximum(inp.call_price, conversion), V)
-            convert.append(exercise | (is_called & (conversion > (inp.call_price or 0.0))))
+                cash = inp.call_price + accrued_interest(inp, i)
+                is_called = _call_allowed(inp, i * inp.dt, tree.prices[i]) & (hold > cash) & ~exercise
+                V = np.where(is_called, np.maximum(cash, conversion), V)
+                exercise = exercise | (is_called & (conversion > cash))
+            convert.append(exercise)
             called.append(is_called)
         else:
             V = cont  # today: no coupon, no conversion check
