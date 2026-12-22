@@ -1,7 +1,8 @@
 """
 Convertible bond pricing on a binomial stock tree with issuer default risk.
 
-Phase 1: a replica of a 5-step Excel model (NVIDIA convertible, annual steps).
+With the default 5 annual steps this replicates an Excel model of an NVIDIA
+convertible. With more steps (dt = T / N) it converges to the continuous-time value.
 
 Stock tree (Cox-Ross-Rubinstein):
   - u = exp(sigma * sqrt(dt)), d = 1 / u
@@ -17,17 +18,20 @@ Bond pricing (backward induction), with DF = exp(-r_c * dt) and coupon C:
   - Maturity:   V = max(face + C, ratio * S)      (coupon is lost on conversion)
   - Continue:   cont = DF * [(1 - PD) * (p * V_up + (1 - p) * V_down) + PD * R * face]
   - Earlier:    V = max(C + cont, ratio * S)      (American conversion)
+                C is added only on annual coupon dates, whatever the step size
   - Today:      V = cont                          (no coupon, no conversion check)
 
-Cross-check: if conversion is only allowed at maturity, the convertible is
-approximated by the bond floor plus `ratio` Black-Scholes calls struck at
-K = (face + C) / ratio.
+Cross-checks, if conversion is only allowed at maturity (strike K = (face + C) / ratio):
+  - Excel version:     bond floor + ratio * BS call
+  - Default-adjusted:  bond floor + ratio * exp(-lambda * T) * BS call
+The tree pays the share payoff only if the issuer survives, so its European value
+converges to the second formula, not the first.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -50,8 +54,8 @@ class ConvertibleInputs:
     maturity: int = 5                 # years
     conversion_ratio: float = 5.0     # shares per bond
 
-    # Market data (Bloomberg)
-    spot: float = 300.0               # NVDA US Equity HP, 15-Oct-2026
+    # Market data (Bloomberg, all as of 15-Oct-2026)
+    spot: float = 300.0               # NVDA US Equity HP
     sigma: float = 0.35356            # OVDV, longest-dated ATM implied vol
     dividend_yield: float = 0.0046    # DVD, annual
     risk_free: float = 0.048933       # USGG5YR Index (5y UST), annual
@@ -59,7 +63,7 @@ class ConvertibleInputs:
 
     # Assumptions
     recovery: float = 0.40            # market convention, not observed
-    steps: int = 5                    # one step per year
+    steps: int = 5                    # tree steps; a multiple of maturity
 
     @property
     def coupon(self) -> float:
@@ -68,6 +72,13 @@ class ConvertibleInputs:
     @property
     def dt(self) -> float:
         return self.maturity / self.steps
+
+    @property
+    def steps_per_year(self) -> int:
+        """Whole number of steps between coupons, so every coupon lands on a node."""
+        if self.steps < self.maturity or self.steps % self.maturity != 0:
+            raise ValueError(f"steps must be a positive multiple of maturity ({self.maturity})")
+        return self.steps // self.maturity
 
     @property
     def r_c(self) -> float:
@@ -139,11 +150,14 @@ class ConvertibleResult:
         return [["Convert" if c else "Hold" for c in step] for step in self.convert]
 
 
-def price_convertible(inp: ConvertibleInputs) -> ConvertibleResult:
-    """Value the convertible by stepping back from maturity to today."""
-    if inp.steps != inp.maturity:
-        raise ValueError("Phase 1 supports annual steps only (steps must equal maturity)")
+def price_convertible(inp: ConvertibleInputs, american: bool = True) -> ConvertibleResult:
+    """
+    Value the convertible by stepping back from maturity to today.
 
+    american : True -> the holder may convert at any node after today;
+               False -> conversion at maturity only (European)
+    """
+    steps_per_year = inp.steps_per_year
     tree = build_stock_tree(inp)
     n = inp.steps
     default_payoff = inp.pd_step * inp.recovery * inp.face
@@ -159,10 +173,11 @@ def price_convertible(inp: ConvertibleInputs) -> ConvertibleResult:
         expected = tree.p * V[1:] + (1.0 - tree.p) * V[:-1]
         cont = inp.df_step * ((1.0 - inp.pd_step) * expected + default_payoff)
         if i > 0:
-            hold = inp.coupon + cont
+            hold = cont + (inp.coupon if i % steps_per_year == 0 else 0.0)
             conversion = inp.conversion_ratio * tree.prices[i]
-            V = np.maximum(hold, conversion)
-            convert.append(conversion > hold)
+            exercise = (conversion > hold) & american
+            V = np.where(exercise, conversion, hold)
+            convert.append(exercise)
         else:
             V = cont  # today: no coupon, no conversion check
             convert.append(np.array([False]))
@@ -178,16 +193,15 @@ def price_convertible(inp: ConvertibleInputs) -> ConvertibleResult:
 def bond_floor(inp: ConvertibleInputs) -> float:
     """
     Straight bond with the same default model, from discounted expected cash flows.
-    Works on annual coupon dates.
+    Each step pays the promised cash flow on survival, or recovery on default.
     """
-    df = math.exp(-inp.r_c)
-    pd = 1.0 - math.exp(-inp.hazard)
-    t = np.arange(1, inp.maturity + 1)
-
-    promised = np.full(inp.maturity, inp.coupon)
+    k = np.arange(1, inp.steps + 1)
+    promised = np.where(k % inp.steps_per_year == 0, inp.coupon, 0.0)
     promised[-1] += inp.face
+
+    pd = inp.pd_step
     expected = (1.0 - pd) * promised + pd * inp.recovery * inp.face
-    return float(np.sum(df**t * (1.0 - pd) ** (t - 1) * expected))
+    return float(np.sum(inp.df_step**k * (1.0 - pd) ** (k - 1) * expected))
 
 
 def bs_option_per_share(inp: ConvertibleInputs) -> float:
@@ -197,8 +211,53 @@ def bs_option_per_share(inp: ConvertibleInputs) -> float:
 
 
 def european_convertible(inp: ConvertibleInputs) -> float:
-    """Convertible with conversion at maturity only: bond floor + ratio * BS call."""
+    """Excel cross-check: bond floor + ratio * BS call (the call ignores default)."""
     return bond_floor(inp) + inp.conversion_ratio * bs_option_per_share(inp)
+
+
+def european_convertible_default_adjusted(inp: ConvertibleInputs) -> float:
+    """
+    Same, but the share payoff is only received if the issuer survives to maturity,
+    so the call is multiplied by the survival probability exp(-lambda * T).
+    """
+    survival = math.exp(-inp.hazard * inp.maturity)
+    return bond_floor(inp) + inp.conversion_ratio * survival * bs_option_per_share(inp)
+
+
+# --------------------------------------------------------------------------- #
+# Studies
+# --------------------------------------------------------------------------- #
+def convergence_study(inp: ConvertibleInputs, step_counts) -> list[tuple[int, float, float]]:
+    """(N, American value, European value) for each step count N."""
+    rows = []
+    for n in step_counts:
+        at_n = replace(inp, steps=n)
+        rows.append((n, price_convertible(at_n).price, price_convertible(at_n, american=False).price))
+    return rows
+
+
+def early_exercise_premium(inp: ConvertibleInputs) -> float:
+    """American minus European convertible on the same tree."""
+    return price_convertible(inp).price - price_convertible(inp, american=False).price
+
+
+def gap_breakdown(inp: ConvertibleInputs, large_n: int = 1000) -> dict[str, float]:
+    """
+    Split (tree - Black-Scholes) at inp.steps into three parts that sum exactly:
+      default : large-N European tree minus BS, which ignores default on the shares
+      steps   : European tree at inp.steps minus European tree at large_n
+      early   : American minus European at inp.steps
+    """
+    american = price_convertible(inp).price
+    european = price_convertible(inp, american=False).price
+    european_fine = price_convertible(replace(inp, steps=large_n), american=False).price
+    bs = european_convertible(inp)
+    return {
+        "default": european_fine - bs,
+        "steps": european - european_fine,
+        "early": american - european,
+        "total": american - bs,
+    }
 
 
 # --------------------------------------------------------------------------- #
