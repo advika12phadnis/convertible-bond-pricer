@@ -1,5 +1,6 @@
 """
-Prints the Excel replica, the N-step studies and the vol-surface comparison, and saves the charts to charts/.
+Prints the Excel replica, the N-step studies, the vol-surface comparison and
+the issuer call, and saves the charts to charts/.
 """
 
 from __future__ import annotations
@@ -31,6 +32,11 @@ CHART_DIR = Path(__file__).parent / "charts"
 STEP_COUNTS = (5, 10, 25, 50, 100, 250, 500, 1000)
 DIVIDEND_YIELDS = (0.0, 0.0046, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06)
 LARGE_N = 1000
+
+# Assumed call terms: the exam question does not give any
+CALL_PRICE = 1100.0
+CALL_STARTS = (1, 2, 3, 4)
+CALL_TRIGGER = 1.30
 
 # To use a real surface, change both lines: the label is printed on the chart
 SURFACE_FILE = Path(__file__).parent / "data" / "sample_vol_surface.csv"
@@ -168,6 +174,14 @@ if __name__ == "__main__":
     for label, case in (("Flat ATM vol", fine), ("Surface vol", skewed)):
         value = price_convertible(case).price
         print(f"   {label:<16}{case.vol:>9.2%}{value:>13.2f}{value - bond_floor(case):>10.2f}")
+
+    print(f"\n6. Issuer call at {CALL_PRICE:,.0f}, N = {LARGE_N}, flat vol (call terms are assumptions)")
+    print(f"   Not callable: {price_convertible(fine).price:,.2f}")
+    print(f"   {'Call starts':<14}{'Hard call':>11}{f'Soft {CALL_TRIGGER:.0%}':>11}")
+    for start in CALL_STARTS:
+        hard = replace(fine, call_price=CALL_PRICE, call_start=start)
+        soft = replace(hard, call_trigger=CALL_TRIGGER)
+        print(f"   {f'Year {start}':<14}{price_convertible(hard).price:>11.2f}{price_convertible(soft).price:>11.2f}")
 
     plot_surface_comparison(fine, skewed)
     plot_convergence(rows, european, adjusted)

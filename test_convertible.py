@@ -224,3 +224,63 @@ def test_skew_raises_the_price(inp, surface):
     assert skewed.effective_strike == pytest.approx(208)
     assert skewed.vol > inp.sigma
     assert price_convertible(skewed).price > price_convertible(replace(inp, steps=500)).price
+
+
+# --- 3b: issuer call ------------------------------------------------------- #
+@pytest.mark.parametrize("steps", [5, 100])
+@pytest.mark.parametrize("call_price", [1000, 1100, 1500])
+@pytest.mark.parametrize("trigger", [None, 1.3])
+def test_callable_worth_no_more_than_non_callable(inp, steps, call_price, trigger):
+    base = replace(inp, steps=steps)
+    callable_ = replace(base, call_price=call_price, call_trigger=trigger)
+    assert price_convertible(callable_).price <= price_convertible(base).price + 1e-9
+
+
+def test_unreachable_call_price_equals_non_callable(inp):
+    far = price_convertible(replace(inp, call_price=1e9))
+    assert far.price == price_convertible(inp).price
+    assert not any(step.any() for step in far.called)
+
+
+def test_later_call_start_gives_higher_value(inp):
+    values = [
+        price_convertible(replace(inp, steps=100, call_price=1100, call_start=t)).price
+        for t in (1, 2, 3, 4)
+    ]
+    assert all(b > a for a, b in zip(values, values[1:]))
+
+
+def test_call_start_at_maturity_equals_non_callable(inp):
+    """There is no call check at maturity, so a call that only starts then has no effect."""
+    late = replace(inp, steps=100, call_price=1100, call_start=5)
+    assert price_convertible(late).price == price_convertible(replace(inp, steps=100)).price
+
+
+def test_soft_call_lies_between_hard_call_and_no_call(inp):
+    base = replace(inp, steps=100)
+    hard = replace(base, call_price=1100, call_start=3)
+    soft = replace(hard, call_trigger=1.3)
+    assert soft.call_trigger * soft.conversion_price == pytest.approx(260)
+    prices = [price_convertible(x).price for x in (hard, soft, base)]
+    assert prices[0] < prices[1] < prices[2]
+
+
+def test_called_node_by_hand(inp):
+    """Year 4 at S = 300: holding is worth 1,525.72, so the issuer calls and forces 5 x 300."""
+    res = price_convertible(replace(inp, call_price=1100, call_start=3))
+    assert res.values[4][2] == pytest.approx(1500)
+    assert res.decisions()[4] == ["Hold", "Hold", "Called: convert", "Called: convert", "Convert"]
+
+
+def test_callable_straight_bond_is_capped(inp):
+    """With no conversion right, a called holder receives cash, never more than the call price."""
+    res = price_convertible(replace(inp, conversion_ratio=0.0, coupon_rate=0.10, call_price=1000))
+    assert res.price < bond_floor(replace(inp, coupon_rate=0.10))
+    assert all(np.all(v <= 1000) for v in res.values[1:-1])
+    assert "Called: cash" in res.decisions()[4]
+
+
+@pytest.mark.parametrize("bad", [{"call_price": -1}, {"call_start": -1}, {"call_trigger": 1.3}])
+def test_bad_call_terms_rejected(inp, bad):
+    with pytest.raises(ValueError):
+        replace(inp, **bad)

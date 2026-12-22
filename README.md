@@ -2,7 +2,7 @@
 
 A convertible bond pays coupons and principal like an ordinary bond, but the holder can swap it for a fixed number of the issuer's shares. It is worth at least as much as the straight bond, and the extra value is the conversion option.
 
-This repo turns a 5-step Excel model of an NVIDIA convertible into tested Python, then extends it. Work in progress: the N-step engine and the volatility surface are done; an issuer call, stock-dependent default and dilution come next.
+This repo turns a 5-step Excel model of an NVIDIA convertible into tested Python, then extends it. Work in progress: the N-step engine, the volatility surface and the issuer call are done; stock-dependent default and dilution come next.
 
 ## Model
 
@@ -93,6 +93,22 @@ Converting at maturity means giving up $1,040 for 5 shares, so the option's stri
 
 `VolSurface` interpolates linearly in vol across strikes and linearly in total variance (σ²T) across expiries, and is flat outside the grid. To use a real surface, export it in the same CSV format and change `SURFACE_FILE` and `SURFACE_LABEL` in `demo.py`. Include a column at or below 69% moneyness, or the vol at K = 208 will be the edge of the grid. Real exports in `data/` are ignored by git.
 
+### Issuer call
+
+From `call_start` on, the issuer calls at any node where holding is worth more than the call price. The holder then takes the larger of the call price and the shares. A soft call adds a condition: the share price must be at least `call_trigger` × the conversion price (1,000 / 5 = $200, so a 130% trigger is $260).
+
+**The call terms are assumptions**; the exam question does not give any. Call price $1,100, flat ATM vol, N = 1,000:
+
+| Call starts | Hard call | Soft call, 130% trigger |
+|---|---|---|
+| Year 1 | 1,523.21 | 1,555.01 |
+| Year 2 | 1,580.58 | 1,608.17 |
+| Year 3 | 1,625.03 | 1,645.88 |
+| Year 4 | 1,661.08 | 1,673.34 |
+| Not callable | 1,688.01 | 1,688.01 |
+
+A call from year 3 costs the holder about $63. At $300 the shares held through the bond are already worth $1,500, well above the call price, so the issuer usually calls to force conversion rather than to pay cash. The holder loses the remaining coupons and the downside protection. The soft call is worth more to the holder because it blocks calls when the share price is below $260.
+
 ## Run it
 
 ```bash
@@ -121,6 +137,13 @@ pytest -v           # tests
 | Extrapolation | Flat beyond every edge |
 | CSV loader (6 tests) | Reads percent or decimals; rejects mixed units, gaps and bad grids; sample is labelled illustrative |
 | Skew raises the price | Surface vol at K = 208 is above ATM, and so is the price |
+| Callable ≤ non-callable (12 cases) | An issuer option never helps the holder |
+| Unreachable call price, or call from maturity | Same price as non-callable |
+| Later call start | Higher value |
+| Soft call | Lies between the hard call and no call |
+| Called node by hand | Year 4 at S = 300 is forced to 5 × 300 = 1,500 |
+| Callable straight bond | Holder is paid cash and value is capped at the call price |
+| Bad call terms (3 tests) | Rejected with an error |
 
 ## Assumptions and limitations
 
@@ -128,7 +151,8 @@ pytest -v           # tests
 - One flat interest rate and a constant default intensity
 - The stock does not fall when the issuer defaults; the holder simply receives 40% of face
 - The stock's growth rate is not raised to compensate for default risk, which follows the Excel and lowers the value of the share payoff
-- Continuous dividend yield; no issuer call and no dilution yet
+- Continuous dividend yield; no dilution yet
+- The issuer calls as soon as it pays to, with no notice period. The call price includes any coupon due that day, and a soft-call trigger looks at one day's price rather than an average
 
 ## Next steps
 

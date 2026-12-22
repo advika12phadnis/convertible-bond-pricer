@@ -26,6 +26,14 @@ Volatility:
   - With a vol_surface: the implied vol at the conversion option's own strike and
     expiry, surface.vol(K, T). It is still one vol for the whole tree.
 
+Issuer call (off by default):
+  - From call_start on, the issuer calls at any node where Hold > call_price, where
+    Hold = C + cont. The holder then takes max(call_price, ratio * S).
+  - The call price is the full amount paid: no coupon is added on top.
+  - Soft call: with a call_trigger, the issuer may only call where
+    S >= call_trigger * conversion price, and conversion price = face / ratio.
+  - As with conversion, there is no call check today (time 0) or at maturity.
+
 Cross-checks, if conversion is only allowed at maturity (strike K = (face + C) / ratio):
   - Excel version:     bond floor + ratio * BS call
   - Default-adjusted:  bond floor + ratio * exp(-lambda * T) * BS call
@@ -73,6 +81,20 @@ class ConvertibleInputs:
 
     # Extensions (off by default, which gives the Excel model)
     vol_surface: VolSurface | None = None  # if set, replaces the flat sigma
+    call_price: float | None = None        # dollars per bond; None = not callable
+    call_start: float = 0.0                # years until the issuer may call
+    call_trigger: float | None = None      # soft call, e.g. 1.30 = 130% of conversion price
+
+    def __post_init__(self) -> None:
+        if self.call_price is not None and self.call_price <= 0:
+            raise ValueError("call_price must be positive")
+        if self.call_start < 0:
+            raise ValueError("call_start cannot be negative")
+        if self.call_trigger is not None:
+            if self.call_price is None:
+                raise ValueError("call_trigger needs a call_price")
+            if self.call_trigger <= 0 or self.conversion_ratio <= 0:
+                raise ValueError("a soft call needs a positive trigger and conversion ratio")
 
     @property
     def coupon(self) -> float:
@@ -118,6 +140,13 @@ class ConvertibleInputs:
         if self.conversion_ratio <= 0:
             raise ValueError("there is no conversion strike when the conversion ratio is 0")
         return (self.face + self.coupon) / self.conversion_ratio
+
+    @property
+    def conversion_price(self) -> float:
+        """Face value given up per share received."""
+        if self.conversion_ratio <= 0:
+            raise ValueError("there is no conversion price when the conversion ratio is 0")
+        return self.face / self.conversion_ratio
 
     @property
     def vol(self) -> float:
@@ -166,11 +195,33 @@ class ConvertibleResult:
     price: float
     tree: StockTree
     values: list[np.ndarray]   # convertible value at every node
-    convert: list[np.ndarray]  # True where the holder converts
+    convert: list[np.ndarray]  # True where the holder ends up with shares
+    called: list[np.ndarray]   # True where the issuer calls
 
     def decisions(self) -> list[list[str]]:
-        """'Convert' / 'Hold' at every node, in the same layout as the tree."""
-        return [["Convert" if c else "Hold" for c in step] for step in self.convert]
+        """
+        What happens at every node, in the same layout as the tree:
+        'Hold', 'Convert' (holder's choice), 'Called: convert' or 'Called: cash'.
+        """
+        names = {
+            (False, False): "Hold",
+            (True, False): "Convert",
+            (True, True): "Called: convert",
+            (False, True): "Called: cash",
+        }
+        return [
+            [names[bool(c), bool(k)] for c, k in zip(conv, call)]
+            for conv, call in zip(self.convert, self.called)
+        ]
+
+
+def _call_allowed(inp: ConvertibleInputs, time: float, stock: np.ndarray) -> np.ndarray:
+    """True at the nodes where the contract lets the issuer call."""
+    if inp.call_price is None or time < inp.call_start - 1e-9:  # allow for rounding in i * dt
+        return np.zeros(len(stock), dtype=bool)
+    if inp.call_trigger is None:
+        return np.ones(len(stock), dtype=bool)
+    return stock >= inp.call_trigger * inp.conversion_price
 
 
 def price_convertible(inp: ConvertibleInputs, american: bool = True) -> ConvertibleResult:
@@ -178,7 +229,7 @@ def price_convertible(inp: ConvertibleInputs, american: bool = True) -> Converti
     Value the convertible by stepping back from maturity to today.
 
     american : True -> the holder may convert at any node after today;
-               False -> conversion at maturity only (European)
+               False -> conversion at maturity only (European), or if called
     """
     steps_per_year = inp.steps_per_year
     tree = build_stock_tree(inp)
@@ -191,6 +242,7 @@ def price_convertible(inp: ConvertibleInputs, american: bool = True) -> Converti
     V = np.maximum(redeem, conversion)
     values = [V]
     convert = [conversion > redeem]
+    called = [np.zeros(n + 1, dtype=bool)]
 
     for i in range(n - 1, -1, -1):
         expected = tree.p * V[1:] + (1.0 - tree.p) * V[:-1]
@@ -200,14 +252,25 @@ def price_convertible(inp: ConvertibleInputs, american: bool = True) -> Converti
             conversion = inp.conversion_ratio * tree.prices[i]
             exercise = (conversion > hold) & american
             V = np.where(exercise, conversion, hold)
-            convert.append(exercise)
+
+            # Issuer calls if holding is worth more than the call price. Where the
+            # holder was converting anyway, the call changes nothing.
+            is_called = np.zeros(i + 1, dtype=bool)
+            if inp.call_price is not None:
+                is_called = _call_allowed(inp, i * inp.dt, tree.prices[i]) & (hold > inp.call_price) & ~exercise
+                V = np.where(is_called, np.maximum(inp.call_price, conversion), V)
+            convert.append(exercise | (is_called & (conversion > (inp.call_price or 0.0))))
+            called.append(is_called)
         else:
             V = cont  # today: no coupon, no conversion check
             convert.append(np.array([False]))
+            called.append(np.array([False]))
         values.append(V)
 
     # Lists were filled from maturity backwards; flip so index i = step i
-    return ConvertibleResult(price=float(V[0]), tree=tree, values=values[::-1], convert=convert[::-1])
+    return ConvertibleResult(
+        price=float(V[0]), tree=tree, values=values[::-1], convert=convert[::-1], called=called[::-1]
+    )
 
 
 # --------------------------------------------------------------------------- #
